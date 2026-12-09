@@ -4,7 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { SyntaxNode } from "@lezer/common";
 import { joinPath } from "../backend";
 import { Builder, wikiLinks } from "./context";
-import { BulletWidget, CheckboxWidget, ImageWidget, RuleWidget } from "./widgets";
+import { BulletWidget, CheckboxWidget, ImageWidget, RuleWidget, TableWidget } from "./widgets";
 
 const NO_WIKI = new Set(["InlineCode", "FencedCode", "CodeBlock", "CodeText", "HTMLBlock", "HTMLTag", "Comment"]);
 
@@ -82,6 +82,10 @@ export function buildMarkdown(b: Builder, notePath: string) {
     } else if (name === "QuoteMark") {
       const line = b.state.doc.lineAt(n.from);
       if (!b.touches(line.from, line.to)) b.hide(n.from, b.text(n.to, n.to + 1) === " " ? n.to + 1 : n.to);
+    } else if (name === "Table") {
+      if (!b.touches(n.from, n.to)) b.blockWidget(n.from, n.to, new TableWidget(b.text(n.from, n.to), n.from));
+      else b.lines(n.from, n.to, "cm-lp-codeblock");
+      return;
     } else if (name === "HorizontalRule") {
       if (!b.touches(n.from, n.to)) b.blockWidget(n.from, n.to, new RuleWidget());
       return;

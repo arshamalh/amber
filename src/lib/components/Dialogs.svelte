@@ -124,7 +124,7 @@
         <p>{d.text}</p>
         {#if error}<p class="error">{error}</p>{/if}
         <div class="actions">
-          <button type="button" onclick={() => ui.close()}>{d.cancel ?? "Cancel"}</button>
+          <button type="button" onclick={() => { d.oncancel?.(); ui.close(); }}>{d.cancel ?? "Cancel"}</button>
           <!-- svelte-ignore a11y_autofocus -->
           <button class="primary" class:danger={d.danger} disabled={working} autofocus>{d.submit}</button>
         </div>

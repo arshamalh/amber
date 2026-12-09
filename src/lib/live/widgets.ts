@@ -124,6 +124,66 @@ export class PageWidget extends WidgetType {
   }
 }
 
+/** A Markdown table shown as a table. Click to edit the source. */
+export class TableWidget extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly pos: number,
+  ) {
+    super();
+  }
+  eq(o: TableWidget) {
+    return o.source === this.source && o.pos === this.pos;
+  }
+  toDOM(view: EditorView) {
+    const rows = this.source.split("\n").map(tableCells);
+    const aligns = (rows[1] ?? []).map((c) =>
+      /^:-*:$/.test(c) ? "center" : /-:$/.test(c) ? "right" : /^:-/.test(c) ? "left" : "",
+    );
+    const wrap = document.createElement("div");
+    wrap.className = "cm-lp-table";
+    const table = document.createElement("table");
+    rows.forEach((cells, i) => {
+      if (i === 1) return; // the |---| row
+      const tr = table.insertRow();
+      cells.forEach((text, j) => {
+        const cell = document.createElement(i === 0 ? "th" : "td");
+        if (aligns[j]) cell.style.textAlign = aligns[j];
+        inlineMarkdown(cell, text);
+        tr.append(cell);
+      });
+    });
+    wrap.append(table);
+    wrap.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      reveal(view, this.pos);
+    });
+    return wrap;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** The cells of one table row: `| a | b\|c |` → ["a", "b|c"]. */
+export function tableCells(line: string): string[] {
+  const row = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  return row.split(/(?<!\\)\|/).map((c) => c.trim().replaceAll("\\|", "|"));
+}
+
+/** Appends `text` with `code`, **strong** and *em* / _em_ styled. */
+function inlineMarkdown(el: HTMLElement, text: string) {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_)/);
+  parts.forEach((part, i) => {
+    if (i % 2 === 0) return part && el.append(part); // odd parts are the matches
+    const tag = part[0] === "`" ? "code" : part.startsWith("**") ? "strong" : "em";
+    const n = tag === "strong" ? 2 : 1;
+    const child = document.createElement(tag);
+    child.textContent = part.slice(n, -n);
+    el.append(child);
+  });
+}
+
 export class RuleWidget extends WidgetType {
   eq() {
     return true;

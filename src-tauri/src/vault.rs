@@ -639,8 +639,31 @@ pub fn chest_of(rel: &str) -> &str {
     rel.split('/').next().unwrap_or("")
 }
 
+/// Where a file on disk sits in an Amber vault: `(vault root, chest,
+/// vault-relative path)`, or `None` if it is not inside a chest.
+pub fn locate_in_vault(file: &Path) -> Option<(PathBuf, String, String)> {
+    let file = dunce::canonicalize(file).ok()?;
+    let root = file
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join(VAULT_FILE).is_file())?;
+    let parts: Vec<String> = file
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let chest = parts.first()?.clone();
+    (parts.len() > 1 && root.join(&chest).join(CHEST_FILE).is_file())
+        .then(|| (root.to_owned(), chest, parts.join("/")))
+}
+
 /// Fails unless `rel` lies inside `chest` (and is not the chest itself).
+/// The empty chest is a single file opened on its own: its whole folder.
 pub fn ensure_in_chest(rel: &str, chest: &str) -> Result<()> {
+    if chest.is_empty() && !rel.is_empty() {
+        return Ok(());
+    }
     match rel.strip_prefix(chest).and_then(|r| r.strip_prefix('/')) {
         Some(rest) if !rest.is_empty() => Ok(()),
         _ => Err(VaultError::OutsideChest(rel.to_owned())),
@@ -794,6 +817,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let v = test_vault(dir.path());
         (dir, v)
+    }
+
+    #[test]
+    fn locates_files_in_chests_only() {
+        let (dir, v) = vault();
+        let note = v.root().join("Notes/sub/a.typ");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, "").unwrap();
+        let (root, chest, rel) = locate_in_vault(&note).unwrap();
+        assert_eq!(
+            (root.as_path(), chest.as_str(), rel.as_str()),
+            (v.root(), "Notes", "Notes/sub/a.typ")
+        );
+        fs::write(v.root().join("loose.md"), "").unwrap();
+        assert!(locate_in_vault(&v.root().join("loose.md")).is_none());
+        fs::write(dir.path().join("outside.typ"), "").unwrap();
+        assert!(locate_in_vault(&dir.path().join("outside.typ")).is_none());
     }
 
     #[test]

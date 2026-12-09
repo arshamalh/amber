@@ -19,6 +19,8 @@ export type Dialog =
       cancel?: string;
       danger?: boolean;
       onsubmit: () => Promise<void>;
+      /** Runs on the cancel button only (not Esc or closing). */
+      oncancel?: () => void;
     }
   | { kind: "settings" }
   | { kind: "new-note"; dir: string | null }

@@ -44,6 +44,8 @@ class AppStore {
   /** True until the first vault decision is made (avoids a flash of the start screen). */
   booting = $state(true);
   vault = $state<VaultView | null>(null);
+  /** A note opened on its own from the system, outside any chest. */
+  single = $state(false);
   chest = $state<ChestInfo | null>(null);
   tree = $state<TreeEntry[]>([]);
   notes = $state<NoteSummary[]>([]);
@@ -94,10 +96,13 @@ class AppStore {
   async boot() {
     try {
       await listen<{ paths: string[] }>("vault-changed", (e) => this.onVaultChanged(e.payload.paths));
+      await listen("open-file", () => void this.openHandedFile());
       this.info = await api.appInfo();
       const recent = this.info.reopenLastVault ? this.info.recentVaults[0] : undefined;
       const first = this.info.startupVault ?? recent;
-      if (first) await this.openVault(first, { quiet: !this.info.startupVault });
+      if (await this.openHandedFile()) {
+        // opened from the system: that file wins over the last vault
+      } else if (first) await this.openVault(first, { quiet: !this.info.startupVault });
       // A quiet update check, once the app is up.
       if (this.info.autoCheckUpdates && this.info.canSelfUpdate) {
         setTimeout(() => void this.checkForUpdate(), 4000);
@@ -172,11 +177,39 @@ class AppStore {
     await this.closeVault();
   }
 
+  /**
+   * Opens a note file the system handed to Amber: inside its vault and
+   * chest if it has one, else on its own. False if there was none.
+   */
+  async openHandedFile(): Promise<boolean> {
+    const path = await api.takeOpenedFile();
+    if (!path) return false;
+    await this.flushSave();
+    try {
+      const t = await api.openFile(path);
+      if (t.kind === "vault") {
+        await this.openVault(t.root);
+        if (this.chest?.folder !== t.chest) await this.openChest(t.chest);
+        await this.openNote(t.note);
+      } else {
+        this.closeChest();
+        this.vault = t.vault;
+        this.single = true;
+        await this.startEngine();
+        await this.openNote(t.note);
+      }
+    } catch (e) {
+      this.fail(e);
+    }
+    return true;
+  }
+
   async openVault(path: string, opts: { quiet?: boolean } = {}) {
     await this.flushSave();
     try {
       const v = await api.openVault(path);
       this.closeChest();
+      this.single = false;
       this.vault = v;
       this.info = await api.appInfo();
       if (!v.initialized) return; // the UI offers "Make this a vault"
@@ -197,6 +230,7 @@ class AppStore {
     await this.flushSave();
     this.closeChest();
     this.vault = null;
+    this.single = false;
     this.engine = null;
     this.engineStatus = "stopped";
     this.info = await api.appInfo().catch(() => this.info);
@@ -426,14 +460,54 @@ class AppStore {
     const job = this.pending;
     this.pending = null;
     if (!job) return;
+    const current = this.note?.path === job.path;
     try {
-      await api.writeNote(job.path, job.text);
-      if (this.note?.path === job.path) this.lastSaved = job.text;
+      await api.writeNote(job.path, job.text, current ? this.lastSaved : null);
+      if (current) this.lastSaved = job.text;
       this.linksVersion++;
       void this.refreshNotesSoon();
     } catch (e) {
-      this.fail(e);
+      if (current && String(e) === "changed-on-disk") {
+        this.pending ??= job; // newer typing, if any, wins
+        this.askConflict();
+      } else this.fail(e);
     }
+  }
+
+  /** The open note changed outside Amber while it has unsaved edits. */
+  private askConflict() {
+    const note = this.note;
+    if (!note || (ui.dialog?.kind === "confirm" && ui.dialog.title === CONFLICT_TITLE)) return;
+    clearTimeout(this.saveTimer); // no autosave until the user decides
+    ui.open({
+      kind: "confirm",
+      title: CONFLICT_TITLE,
+      text: `${api.baseName(note.path)} was changed by another app. Keep your version (replaces their changes) or use theirs (drops your edits here)?`,
+      submit: "Keep mine",
+      cancel: "Use theirs",
+      onsubmit: async () => {
+        const job = this.pending;
+        this.pending = null;
+        if (!job) return;
+        await api.writeNote(job.path, job.text);
+        if (this.note?.path === job.path) this.lastSaved = job.text;
+      },
+      oncancel: () => {
+        this.pending = null;
+        void this.reloadNote().catch(this.fail);
+      },
+    });
+  }
+
+  /** Replaces the open note with what is on disk. */
+  private async reloadNote() {
+    const note = this.note;
+    if (!note) return;
+    const disk = await api.openNote(note.path);
+    this.note = disk;
+    this.lastSaved = disk.text;
+    this.liveText = disk.text;
+    this.editorKey++;
   }
 
   /** Titles can change while typing; refresh the list lazily. */
@@ -620,22 +694,21 @@ class AppStore {
 
   private async onVaultChanged(paths: string[]) {
     if (!this.vault) return;
-    if (paths.some((p) => !p.includes("/") || p.endsWith("/chest.toml"))) {
-      await this.refreshChests();
+    if (!this.single) {
+      if (paths.some((p) => !p.includes("/") || p.endsWith("/chest.toml"))) {
+        await this.refreshChests();
+      }
+      const chest = this.chest?.folder;
+      if (!chest || !paths.some((p) => p.startsWith(`${chest}/`))) return;
+      await this.refreshChest().catch(() => {});
     }
-    const chest = this.chest?.folder;
-    if (!chest || !paths.some((p) => p.startsWith(`${chest}/`))) return;
-    await this.refreshChest().catch(() => {});
     if (this.pdf && paths.includes(this.pdf.path)) this.pdf = { ...this.pdf, reload: this.pdf.reload + 1 };
     const note = this.note;
     if (!note || !paths.includes(note.path)) return;
     try {
       const disk = await api.openNote(note.path);
       if (disk.text === this.lastSaved || disk.text === this.liveText) return;
-      if (this.pending) {
-        this.toast(`${api.baseName(note.path)} changed on disk; your unsaved edits will overwrite it.`, "error");
-        return;
-      }
+      if (this.pending) return this.askConflict();
       this.note = disk;
       this.lastSaved = disk.text;
       this.liveText = disk.text;
@@ -648,5 +721,7 @@ class AppStore {
     }
   }
 }
+
+const CONFLICT_TITLE = "Changed outside Amber";
 
 export const app = new AppStore();

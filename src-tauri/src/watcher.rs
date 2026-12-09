@@ -9,8 +9,10 @@ use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, Recom
 
 pub type VaultWatcher = Debouncer<RecommendedWatcher, RecommendedCache>;
 
+/// Watches `root`, the whole tree when `recursive`, else only its own entries.
 pub fn watch(
     root: &Path,
+    recursive: bool,
     on_change: impl Fn(Vec<String>) + Send + 'static,
 ) -> notify_debouncer_full::notify::Result<VaultWatcher> {
     let root_owned = root.to_owned();
@@ -31,7 +33,12 @@ pub fn watch(
             }
         },
     )?;
-    debouncer.watch(root, RecursiveMode::Recursive)?;
+    let mode = if recursive {
+        RecursiveMode::Recursive
+    } else {
+        RecursiveMode::NonRecursive
+    };
+    debouncer.watch(root, mode)?;
     Ok(debouncer)
 }
 
@@ -78,7 +85,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let _w = watch(&root, move |p| {
+        let _w = watch(&root, true, move |p| {
             let _ = tx.send(p);
         })
         .unwrap();

@@ -129,13 +129,80 @@ pub async fn open_vault(app: AppHandle, path: String) -> CmdResult<VaultView> {
     *state.index.lock().unwrap() = None;
     *state.chest.lock().unwrap() = None;
     let handle = app.clone();
-    let w = watcher::watch(v.root(), move |paths| on_vault_changed(&handle, paths))
-        .map_err(|e| format!("could not watch the vault: {e}"))?;
+    let w = watcher::watch(v.root(), true, move |paths| {
+        on_vault_changed(&handle, paths)
+    })
+    .map_err(|e| format!("could not watch the vault: {e}"))?;
     *state.watcher.lock().unwrap() = Some(w);
     *state.vault.lock().unwrap() = Some(v.clone());
     let root = v.root().to_string_lossy().into_owned();
     state.with_settings(|s| s.touch_vault(&root));
     vault_view(&state, &v)
+}
+
+/// The error `write_note` gives when the file changed outside Amber.
+const CHANGED_ON_DISK: &str = "changed-on-disk";
+
+/// A note file handed to Amber by the system ("Open with", double-click),
+/// waiting for the UI to pick it up.
+#[tauri::command]
+pub fn take_opened_file(state: State<'_, AppState>) -> Option<String> {
+    state.opened_file.lock().unwrap().take()
+}
+
+/// Where a note file opened from the system belongs.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum FileTarget {
+    /// Inside a chest: the UI opens the vault, the chest, then the note.
+    Vault {
+        root: String,
+        chest: String,
+        note: String,
+    },
+    /// Anywhere else: opened on its own, scoped to its folder, with no
+    /// index (no links or search).
+    Single { vault: VaultView, note: String },
+}
+
+#[tauri::command]
+pub async fn open_file(app: AppHandle, path: String) -> CmdResult<FileTarget> {
+    let state = app.state::<AppState>();
+    let file = Path::new(&path);
+    if NoteFormat::from_path(&path).is_none() || !file.is_file() {
+        return Err(format!("{path} is not a Typst or Markdown file"));
+    }
+    if let Some((root, chest, note)) = vault::locate_in_vault(file) {
+        let root = root.to_string_lossy().into_owned();
+        return Ok(FileTarget::Vault { root, chest, note });
+    }
+    let file = dunce::canonicalize(file).map_err(err)?;
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Err(format!("cannot open {path}"));
+    };
+    let v = Vault::open(dir).map_err(err)?;
+    // Only the folder itself: it may be a big one, like Documents.
+    let handle = app.clone();
+    let w = watcher::watch(v.root(), false, move |paths| {
+        on_vault_changed(&handle, paths)
+    })
+    .map_err(|e| format!("could not watch {}: {e}", dir.display()))?;
+    *state.watcher.lock().unwrap() = Some(w);
+    *state.index.lock().unwrap() = None;
+    *state.chest.lock().unwrap() = Some(String::new());
+    *state.vault.lock().unwrap() = Some(v.clone());
+    let root = v.root().to_string_lossy().into_owned();
+    Ok(FileTarget::Single {
+        vault: VaultView {
+            name: v.display_name(),
+            root_uri: uri::file_uri(v.root()),
+            initialized: v.is_initialized(),
+            chests: Vec::new(),
+            last_chest: None,
+            root,
+        },
+        note: name.to_string_lossy().into_owned(),
+    })
 }
 
 /// Keeps the index in step with external edits, then tells the UI.
@@ -492,11 +559,22 @@ pub async fn open_note(path: String, state: State<'_, AppState>) -> CmdResult<Op
 pub async fn write_note(
     path: String,
     content: String,
+    expected: Option<String>,
     state: State<'_, AppState>,
 ) -> CmdResult<()> {
     let v = state.scoped(&path).map_err(err)?;
+    // `expected` is the text Amber last saved: anything else means another
+    // app changed the file since, and the user decides whose version wins.
+    if let Some(expected) = expected {
+        if v.read_note(&path).is_ok_and(|disk| disk != expected) {
+            return Err(CHANGED_ON_DISK.into());
+        }
+    }
     v.write_note(&path, &content).map_err(err)?;
-    with_index(&state, |i| i.upsert(&path, &content))?.map_err(err)
+    match state.index.lock().unwrap().as_mut() {
+        Some(i) => i.upsert(&path, &content).map_err(err),
+        None => Ok(()), // a file opened on its own has no index
+    }
 }
 
 /// Creates a note from a template (the chest's, or `template` if given)

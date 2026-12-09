@@ -142,7 +142,7 @@
     <main class="center"><p class="hint">Opening…</p></main>
   {:else if !app.vault}
     <Welcome />
-  {:else if !app.vault.initialized}
+  {:else if !app.vault.initialized && !app.single}
     <main class="center">
       <div class="card">
         <h2>{app.vault.name} is not a vault yet</h2>
@@ -158,16 +158,18 @@
     </main>
   {:else}
     <header>
-      <button
-        class="ghost sidebar-toggle"
-        class:on={ui.sidebarOpen}
-        onclick={() => (ui.sidebarOpen = !ui.sidebarOpen)}
-        title="{ui.sidebarOpen ? 'Hide' : 'Show'} sidebar (⌘\)"
-        aria-label="Toggle sidebar"
-        aria-pressed={ui.sidebarOpen}
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M6 2.5v11" /></svg>
-      </button>
+      {#if !app.single}
+        <button
+          class="ghost sidebar-toggle"
+          class:on={ui.sidebarOpen}
+          onclick={() => (ui.sidebarOpen = !ui.sidebarOpen)}
+          title="{ui.sidebarOpen ? 'Hide' : 'Show'} sidebar (⌘\)"
+          aria-label="Toggle sidebar"
+          aria-pressed={ui.sidebarOpen}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M6 2.5v11" /></svg>
+        </button>
+      {/if}
       <div class="vault-wrap">
         <button
           class="crumb"
@@ -199,11 +201,13 @@
           </div>
         {/if}
       </div>
-      <span class="sep">/</span>
-      <button class="crumb" onclick={() => (ui.palette = "chests")} title="Switch chest (⌘⇧O)">
-        <strong>{app.chest?.name ?? "No chest"}</strong>
-        <span class="caret">▾</span>
-      </button>
+      {#if !app.single}
+        <span class="sep">/</span>
+        <button class="crumb" onclick={() => (ui.palette = "chests")} title="Switch chest (⌘⇧O)">
+          <strong>{app.chest?.name ?? "No chest"}</strong>
+          <span class="caret">▾</span>
+        </button>
+      {/if}
       <span class="note-title" title={app.note?.path}>{noteTitle ?? ""}</span>
       <span class="spacer"></span>
       {#if app.busy}<span class="busy">{app.busy}</span>{/if}
@@ -253,7 +257,7 @@
       {/if}
     </header>
 
-    {#if !app.chest}
+    {#if !app.chest && !app.single}
       <main class="center">
         <div class="card">
           <h2>Pick a chest</h2>
@@ -283,9 +287,9 @@
     {:else}
       <main
         class="panes"
-        style:grid-template-columns="{ui.sidebarOpen ? `${ui.sidebarWidth}px` : ''} minmax(0, 1fr) {ui.rightOpen ? (ui.rightWidth ? `${ui.rightWidth}px` : 'minmax(0, 1fr)') : ''}"
+        style:grid-template-columns="{ui.sidebarOpen && !app.single ? `${ui.sidebarWidth}px` : ''} minmax(0, 1fr) {ui.rightOpen ? (ui.rightWidth ? `${ui.rightWidth}px` : 'minmax(0, 1fr)') : ''}"
       >
-        {#if ui.sidebarOpen}
+        {#if ui.sidebarOpen && !app.single}
           <aside class="sidebar">
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div class="resizer right" onpointerdown={(e) => resize(e, "sidebar")} title="Drag to resize"></div>
@@ -339,7 +343,9 @@
             <div class="resizer left" onpointerdown={(e) => resize(e, "right")} title="Drag to resize"></div>
             <div class="tabs">
               <button class:on={ui.rightTab === "preview"} onclick={() => (ui.rightTab = "preview")}>Rendered</button>
-              <button class:on={ui.rightTab === "links"} onclick={() => (ui.rightTab = "links")}>Links</button>
+              {#if !app.single}
+                <button class:on={ui.rightTab === "links"} onclick={() => (ui.rightTab = "links")}>Links</button>
+              {/if}
               {#if app.pdf}
                 <button class="pdf-tab" class:on={ui.rightTab === "pdf"} onclick={() => (ui.rightTab = "pdf")} title={app.pdf.path}>
                   {api.baseName(app.pdf.path)}
@@ -364,7 +370,7 @@
                 <!-- the PDF above -->
               {:else if ui.rightTab === "image" && app.image}
                 <div class="image-view"><img src={convertFileSrc(app.image, "amberfile")} alt={api.baseName(app.image)} /></div>
-              {:else if ui.rightTab === "links"}
+              {:else if ui.rightTab === "links" && !app.single}
                 <LinksPanel />
               {:else}
                 {@render renderedNote()}

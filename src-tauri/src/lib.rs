@@ -38,6 +38,8 @@ pub struct AppState {
     settings_path: PathBuf,
     /// An update found by `check_update`, waiting for `install_update`.
     pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
+    /// A note file the system asked Amber to open (`take_opened_file`).
+    opened_file: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -52,6 +54,7 @@ impl AppState {
             settings: Mutex::new(Settings::load(&settings_path)),
             settings_path,
             pending_update: Mutex::default(),
+            opened_file: Mutex::default(),
         }
     }
 
@@ -116,7 +119,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
-            app.manage(AppState::new(settings::path(dir)));
+            let state = AppState::new(settings::path(dir));
+            // Windows and Linux pass an opened file as the first argument.
+            *state.opened_file.lock().unwrap() = std::env::args()
+                .nth(1)
+                .filter(|p| std::path::Path::new(p).is_file());
+            app.manage(state);
             Ok(())
         })
         .register_uri_scheme_protocol("amberfile", |ctx, req| {
@@ -168,11 +176,22 @@ pub fn run() {
             commands::paste_asset,
             commands::import_file,
             commands::read_file,
+            commands::take_opened_file,
+            commands::open_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Amber");
 
     app.run(|handle, event| {
+        // macOS hands opened files to the running app as an event.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Opened { urls } = &event {
+            if let Some(path) = urls.iter().find_map(|u| u.to_file_path().ok()) {
+                *handle.state::<AppState>().opened_file.lock().unwrap() =
+                    Some(path.to_string_lossy().into_owned());
+                let _ = tauri::Emitter::emit(handle, "open-file", ());
+            }
+        }
         if let RunEvent::Exit = event {
             let state = handle.state::<AppState>();
             tauri::async_runtime::block_on(async {

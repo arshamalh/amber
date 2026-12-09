@@ -107,6 +107,12 @@ export const appInfo = () => invoke<AppInfo>("app_info");
 export const pickFolder = (title?: string) => invoke<string | null>("pick_folder", { title });
 
 export const openVault = (path: string) => invoke<VaultView>("open_vault", { path });
+/** A note file the system asked Amber to open ("Open with"), if any. */
+export const takeOpenedFile = () => invoke<string | null>("take_opened_file");
+export type FileTarget =
+  | { kind: "vault"; root: string; chest: string; note: string }
+  | { kind: "single"; vault: VaultView; note: string };
+export const openFile = (path: string) => invoke<FileTarget>("open_file", { path });
 export const initVault = () => invoke<VaultView>("init_vault");
 export const createVault = (parent: string, name: string, git: boolean) =>
   invoke<string>("create_vault", { parent, name, git });
@@ -150,8 +156,10 @@ export const openChest = (folder: string) => invoke<ChestView>("open_chest", { f
 export const tree = () => invoke<TreeEntry[]>("tree");
 export const noteList = () => invoke<NoteSummary[]>("note_list");
 export const openNote = (path: string) => invoke<OpenedNote>("open_note", { path });
-export const writeNote = (path: string, content: string) =>
-  invoke<void>("write_note", { path, content });
+/** Saves a note. With `expected` (the text last saved), fails with
+ *  "changed-on-disk" if another app changed the file since. */
+export const writeNote = (path: string, content: string, expected: string | null = null) =>
+  invoke<void>("write_note", { path, content, expected });
 export const createNote = (path: string, template?: string | null) =>
   invoke<string>("create_note", { path, template: template ?? null });
 export const createFolder = (path: string) => invoke<void>("create_folder", { path });
